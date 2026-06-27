@@ -1,0 +1,15 @@
+{
+  "cerebras_api_key": "",
+  "cerebras_model": "llama-3.3-70b",
+  "temperature": 0.85,
+  "max_tokens": 4096,
+  "voice": {
+    "engine": "edge-tts",
+    "voice": "en-US-AnaNeural",
+    "speed": 1.0,
+    "volume": 0.8
+  },
+  "character_viewer": {
+    "port": 5678
+  }
+}

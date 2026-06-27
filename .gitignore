@@ -1,0 +1,44 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+*.egg
+
+# Virtual environments
+venv/
+.venv/
+env/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Environment / secrets
+.env
+config/api_keys.json
+
+# Generated files
+character_viewer/mood_bridge.json
+character_viewer/user_message.json
+*.tmp
+*.log
+
+# Temp audio
+*.mp3
+!docs/**
+
+# RVC models (large, user-specific)
+rvc_models/
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Node (if ever used)
+node_modules/

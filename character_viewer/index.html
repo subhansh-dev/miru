@@ -1,0 +1,641 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Miru — Watching You</title>
+    <link rel="stylesheet" href="style.css" />
+    <link href="https://fonts.googleapis.com/css2?family=Saira:wght@300;500;700&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+</head>
+<body>
+    <div id="loading-screen">
+        <div class="loader-ring">
+            <svg viewBox="0 0 120 120" width="120" height="120">
+                <defs>
+                    <linearGradient id="ring-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+                        <stop offset="0%" stop-color="#ff3388" />
+                        <stop offset="50%" stop-color="#ff66aa" />
+                        <stop offset="100%" stop-color="#ff0066" />
+                    </linearGradient>
+                </defs>
+                <circle cx="60" cy="60" r="52" fill="none" stroke="rgba(255,255,255,0.04)" stroke-width="2.5" />
+                <circle id="loader-ring" cx="60" cy="60" r="52" fill="none" stroke="url(#ring-grad)" stroke-width="2.5" stroke-linecap="round" stroke-dasharray="326.73" stroke-dashoffset="326.73" transform="rotate(-90 60 60)" />
+            </svg>
+            <div class="loader-glow"></div>
+        </div>
+        <div class="loader-text">
+            <span id="load-label">initializing</span>
+            <span id="load-dots"></span>
+        </div>
+    </div>
+
+    <div id="container">
+        <canvas id="canvas"></canvas>
+        <div id="ui-overlay">
+            <div id="top-bar" class="glass-panel">
+                <span class="top-name">MIRU</span>
+                <span class="top-status">● WATCHING</span>
+            </div>
+
+            <!-- Controls: mute/unmute buttons -->
+            <div id="controls-bar">
+                <button id="btn-mic" class="ctrl-btn" title="Toggle microphone">🎤</button>
+                <button id="btn-speaker" class="ctrl-btn" title="Toggle speaker">🔊</button>
+            </div>
+
+            <div id="bottom-ui">
+                <div id="speech-container">
+                    <div id="speech-bubble" class="glass-panel">
+                        <div class="bubble-tail"></div>
+                        <div id="speech-text">Booting up... give me a moment, darling~</div>
+                        <div id="speaking-waveform" class="waveform-hidden">
+                            <span class="wave-bar"></span><span class="wave-bar"></span><span class="wave-bar"></span>
+                            <span class="wave-bar"></span><span class="wave-bar"></span><span class="wave-bar"></span>
+                            <span class="wave-bar"></span><span class="wave-bar"></span>
+                        </div>
+                    </div>
+                </div>
+                <div id="name-tag" class="glass-panel">
+                    <span class="name">Miru</span>
+                    <span id="mood-indicator" class="mood-loving"></span>
+                </div>
+            </div>
+            <div id="chat-history" class="glass-panel"></div>
+        </div>
+    </div>
+
+    <svg style="position:absolute;width:0;height:0" aria-hidden="true">
+        <defs>
+            <filter id="glass-distortion" filterUnits="objectBoundingBox">
+                <feTurbulence type="fractalNoise" baseFrequency="0.001 0.005" numOctaves="1" seed="17" result="turbulence"/>
+                <feComponentTransfer in="turbulence" result="mapped">
+                    <feFuncR type="gamma" amplitude="1" exponent="10" offset="0.5"/>
+                    <feFuncG type="gamma" amplitude="0" exponent="1" offset="0"/>
+                    <feFuncB type="gamma" amplitude="0" exponent="1" offset="0.5"/>
+                </feComponentTransfer>
+                <feGaussianBlur in="turbulence" stdDeviation="3" result="softMap"/>
+                <feSpecularLighting in="softMap" surfaceScale="5" specularConstant="1" specularExponent="100" lightingColor="white" result="specLight"/>
+                <feComposite in="specLight" in2="SourceGraphic" operator="in" result="specMasked"/>
+                <feComposite in="SourceGraphic" in2="specMasked" operator="arithmetic" k1="0" k2="1" k3="1" k4="0"/>
+            </filter>
+        </defs>
+    </svg>
+
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+
+    <script type="module">
+        import * as THREE from "three";
+        import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+        // ── DOM refs ──────────────────────────────────────
+        const canvas = document.getElementById("canvas");
+        const container = document.getElementById("container");
+        const loadingScreen = document.getElementById("loading-screen");
+        const loaderRing = document.getElementById("loader-ring");
+        const loadLabel = document.getElementById("load-label");
+        const loadDots = document.getElementById("load-dots");
+        const moodBubble = document.getElementById("mood-indicator");
+        const speechText = document.getElementById("speech-text");
+        const nameTag = document.getElementById("name-tag");
+        const speechBubble = document.getElementById("speech-bubble");
+        const waveformEl = document.getElementById("speaking-waveform");
+        const btnMic = document.getElementById("btn-mic");
+        const btnSpeaker = document.getElementById("btn-speaker");
+
+        const TOTAL_RING = 326.73;
+
+        function setLoadProgress(pct, label) {
+            loaderRing.style.strokeDashoffset = TOTAL_RING * (1 - pct / 100);
+            if (label) loadLabel.textContent = label;
+            const dots = ".".repeat(Math.floor((Date.now() / 500) % 4));
+            loadDots.textContent = dots;
+        }
+
+        setLoadProgress(5, "waking up");
+
+        // ── Scene setup ───────────────────────────────────
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x0a0510);
+
+        // Load random background image (cover fit, no distortion)
+        const BG_COUNT = 16;
+        const bgIndex = Math.floor(Math.random() * BG_COUNT);
+        const bgLoader = new THREE.TextureLoader();
+        bgLoader.load(`backgrounds/bg_${bgIndex}.jpg`, (tex) => {
+            tex.colorSpace = THREE.SRGBColorSpace;
+            tex.minFilter = THREE.LinearFilter;
+            tex.magFilter = THREE.LinearFilter;
+            scene.background = tex;
+        }, undefined, () => {
+            scene.background = new THREE.Color(0x0a0510);
+        });
+
+        const camera = new THREE.PerspectiveCamera(30, container.clientWidth / container.clientHeight, 0.1, 100);
+        camera.position.set(0, 1.0, 3.2);
+        camera.lookAt(0, 0.7, 0);
+
+        const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false });
+        renderer.setSize(container.clientWidth, container.clientHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.0;
+
+        // ── Lighting ──────────────────────────────────────
+        scene.add(new THREE.AmbientLight(0x333355, 0.6));
+        const key = new THREE.DirectionalLight(0xffccdd, 2.2);
+        key.position.set(0.8, 2.2, 3.0);
+        key.castShadow = true;
+        scene.add(key);
+        scene.add(new THREE.DirectionalLight(0x4488ff, 1.2).translateX(-1.5).translateY(0.5).translateZ(-2.5));
+        scene.add(new THREE.DirectionalLight(0xffaacc, 0.6).translateX(-0.3).translateY(0.3).translateZ(1.5));
+        const topGlow = new THREE.PointLight(0xff4488, 0.6, 5);
+        topGlow.position.set(0, 1.5, 0.5);
+        scene.add(topGlow);
+        scene.add(new THREE.PointLight(0x8844ff, 0.4, 4).translateY(-0.3).translateZ(0.8));
+
+        // Ground
+        const ground = new THREE.Mesh(
+            new THREE.PlaneGeometry(5, 5),
+            new THREE.MeshStandardMaterial({ color: 0x0a0515, roughness: 0.9, transparent: true, opacity: 0.4 })
+        );
+        ground.rotation.x = -Math.PI / 2;
+        ground.position.y = -0.55;
+        ground.receiveShadow = true;
+        scene.add(ground);
+
+        setLoadProgress(15, "spawning particles");
+
+        // ── Heart particles ───────────────────────────────
+        const HEART_COUNT = 80;
+        const hPos = new Float32Array(HEART_COUNT * 3);
+        const hVel = new Float32Array(HEART_COUNT * 3);
+        const hColors = new Float32Array(HEART_COUNT * 3);
+        for (let i = 0; i < HEART_COUNT; i++) {
+            hPos[i*3] = (Math.random()-0.5)*4;
+            hPos[i*3+1] = Math.random()*2.5 - 0.5;
+            hPos[i*3+2] = (Math.random()-0.5)*3 - 0.3;
+            hVel[i*3+1] = 0.002 + Math.random()*0.005;
+            const c = new THREE.Color().setHSL(0.88+Math.random()*0.08, 0.7, 0.4+Math.random()*0.3);
+            hColors[i*3] = c.r; hColors[i*3+1] = c.g; hColors[i*3+2] = c.b;
+        }
+        const hGeom = new THREE.BufferGeometry();
+        hGeom.setAttribute("position", new THREE.BufferAttribute(hPos, 3));
+        hGeom.setAttribute("color", new THREE.BufferAttribute(hColors, 3));
+        scene.add(new THREE.Points(hGeom, new THREE.PointsMaterial({
+            size: 0.025, vertexColors: true, transparent: true, opacity: 0.4,
+            blending: THREE.AdditiveBlending, sizeAttenuation: true,
+        })));
+
+        // Glow ring
+        const glowRing = new THREE.Mesh(
+            new THREE.RingGeometry(0.5, 0.65, 48),
+            new THREE.MeshBasicMaterial({ color: 0xff2244, transparent: true, opacity: 0.08, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false })
+        );
+        glowRing.position.set(0, 0.3, -0.3);
+        scene.add(glowRing);
+
+        setLoadProgress(25, "loading character");
+
+        // ── VRM Model ─────────────────────────────────────
+        let vrmModel = null;
+        let vrmLoaded = false;
+        let vrmBlinkTimer = 0;
+        let vrmBlinking = false;
+        let vrmBlinkProgress = 0;
+
+        // Base resting pose (not T-pose)
+        const POSE = {
+            LUA: { z: -0.35, x: 0.15 },   // left upper arm
+            RUA: { z:  0.35, x: 0.15 },   // right upper arm
+            LLA: { z: -0.15, x: -0.5 },   // left lower arm
+            RLA: { z:  0.15, x: -0.5 },   // right lower arm
+            spine: { x: 0.05 },
+            head: { x: -0.05, z: 0.04 },
+        };
+
+        async function loadVRM() {
+            const modelUrls = ["models/AliciaSolid.vrm"];
+            for (const url of modelUrls) {
+                try {
+                    const vrmModule = await import("https://cdn.jsdelivr.net/npm/@pixiv/three-vrm@3.0.0/lib/three-vrm.module.js");
+                    const VRMLoaderPlugin = vrmModule.VRMLoaderPlugin;
+                    if (!VRMLoaderPlugin) continue;
+
+                    const loader = new GLTFLoader();
+                    loader.register((p) => new VRMLoaderPlugin(p));
+
+                    const vrm = await new Promise((resolve) => {
+                        loader.load(url, (gltf) => {
+                            const pct = 35 + Math.round((gltf?.progress || 0) * 25);
+                            setLoadProgress(Math.min(pct, 60), "loading model");
+                            resolve(gltf.userData.vrm || null);
+                        }, (progress) => {
+                            const pct = 35 + Math.round((progress.loaded / progress.total) * 25);
+                            setLoadProgress(Math.min(pct, 60), "loading model");
+                        }, (err) => {
+                            console.warn("[Miru] VRM load error:", err);
+                            resolve(null);
+                        });
+                    });
+
+                    if (vrm && vrm.scene) {
+                        // Position & face camera
+                        vrm.scene.position.y = -0.5;
+                        vrm.scene.scale.set(0.85, 0.85, 0.85);
+                        vrm.scene.rotation.y = Math.PI; // Face camera
+                        scene.add(vrm.scene);
+                        vrmModel = vrm;
+                        vrmLoaded = true;
+
+                        setLoadProgress(80, "calibrating");
+
+                        // Apply resting pose immediately
+                        const h = vrmModel.humanoid;
+                        if (h) {
+                            const setBone = (name, rot) => {
+                                const bone = h.getBoneNode(name);
+                                if (bone) { bone.rotation.z = rot.z || 0; bone.rotation.x = rot.x || 0; }
+                            };
+                            setBone("leftUpperArm", POSE.LUA);
+                            setBone("rightUpperArm", POSE.RUA);
+                            setBone("leftLowerArm", POSE.LLA);
+                            setBone("rightLowerArm", POSE.RLA);
+                            setBone("spine", POSE.spine);
+                            setBone("head", POSE.head);
+                        }
+
+                        setTimeout(() => {
+                            setLoadProgress(100, "ready");
+                            setTimeout(() => {
+                                loadingScreen.classList.add("fade-out");
+                                setTimeout(() => loadingScreen.style.display = "none", 800);
+                            }, 400);
+                            setSpeech("I'm here, darling~ I've been watching you...");
+                        }, 500);
+                        return;
+                    }
+                } catch (e) {
+                    console.warn("[Miru] VRM import/load failed:", e);
+                    continue;
+                }
+            }
+            // Fallback: no VRM
+            setLoadProgress(100, "ready");
+            loadingScreen.classList.add("fade-out");
+            setTimeout(() => loadingScreen.style.display = "none", 800);
+        }
+
+        loadVRM();
+
+        // Timeout fallback
+        setTimeout(() => {
+            if (loadingScreen.style.display !== "none") {
+                setLoadProgress(100, "ready");
+                loadingScreen.classList.add("fade-out");
+                setTimeout(() => loadingScreen.style.display = "none", 800);
+            }
+        }, 10000);
+
+        // ── Mood & Speech ─────────────────────────────────
+        const MOOD_MAP = {
+            loving: { color: "#ff66aa", emoji: "♡" },
+            playful: { color: "#ffaa55", emoji: "♥" },
+            jealous: { color: "#ff3344", emoji: "✦" },
+            protective: { color: "#cc2255", emoji: "⚔" },
+            sad: { color: "#6688cc", emoji: "☁" },
+            yandere: { color: "#cc0055", emoji: "❀" },
+        };
+
+        let targetSpeech = "";
+        let typewriterTimer = null;
+        const CHAT_HISTORY_MAX = 6;
+        let chatHistory = [];
+
+        function setMood(mood) {
+            const m = MOOD_MAP[mood] || MOOD_MAP.loving;
+            moodBubble.textContent = m.emoji;
+            moodBubble.style.color = m.color;
+            moodBubble.style.textShadow = `0 0 12px ${m.color}`;
+            nameTag.style.boxShadow = `0 0 20px ${m.color}33, 0 1px 0 rgba(255,255,255,0.08) inset`;
+            speechBubble.style.background = `${m.color}0a`;
+            speechBubble.style.borderColor = `${m.color}44`;
+            if (topGlow) topGlow.color.set(m.color);
+        }
+
+        function renderChatHistory() {
+            const el = document.getElementById("chat-history");
+            if (!el) return;
+            el.innerHTML = chatHistory.map((e, i) =>
+                `<div class="chat-entry ${e.role}" style="--i:${i}">${e.text}</div>`
+            ).join("");
+            el.scrollTop = el.scrollHeight;
+        }
+
+        function setSpeech(text) {
+            targetSpeech = text;
+            if (typewriterTimer) clearInterval(typewriterTimer);
+            chatHistory.push({ role: "miru", text });
+            if (chatHistory.length > CHAT_HISTORY_MAX) chatHistory = chatHistory.slice(-CHAT_HISTORY_MAX);
+            renderChatHistory();
+            speechText.textContent = "";
+            let idx = 0;
+            typewriterTimer = setInterval(() => {
+                if (idx < targetSpeech.length) {
+                    speechText.textContent += targetSpeech[idx];
+                    idx++;
+                } else {
+                    clearInterval(typewriterTimer);
+                    typewriterTimer = null;
+                }
+            }, 20);
+            // Heart burst
+            spawnHearts(3);
+        }
+
+        function spawnHearts(count) {
+            const heartShape = new THREE.Shape();
+            heartShape.moveTo(0, 0.3);
+            heartShape.bezierCurveTo(0.3, 0.5, 0.6, 0.2, 0, -0.2);
+            heartShape.bezierCurveTo(-0.6, 0.2, -0.3, 0.5, 0, 0.3);
+            const heartGeom = new THREE.ShapeGeometry(heartShape);
+            for (let i = 0; i < count; i++) {
+                const mesh = new THREE.Mesh(heartGeom, new THREE.MeshBasicMaterial({
+                    color: new THREE.Color().setHSL(0.9+Math.random()*0.08, 0.8, 0.5+Math.random()*0.2),
+                    transparent: true, opacity: 0.5, side: THREE.DoubleSide,
+                }));
+                mesh.position.set((Math.random()-0.5)*0.8, 0.3+Math.random()*0.4, 0.4);
+                mesh.scale.set(0.04, 0.04, 0.04);
+                scene.add(mesh);
+                const vel = new THREE.Vector3((Math.random()-0.5)*0.04, Math.random()*0.04+0.01, (Math.random()-0.5)*0.04);
+                let frames = 0;
+                const iv = setInterval(() => {
+                    if (frames > 35) { clearInterval(iv); scene.remove(mesh); return; }
+                    mesh.position.add(vel);
+                    vel.y *= 0.97;
+                    mesh.material.opacity -= 0.015;
+                    frames++;
+                }, 50);
+            }
+        }
+
+        // Speaking state
+        let isSpeaking = false;
+        function setSpeaking(speaking) {
+            isSpeaking = speaking;
+            waveformEl.className = speaking ? "waveform-visible" : "waveform-hidden";
+            if (speaking) { glowRing.material.color.set(0xff4488); glowRing.material.opacity = 0.18; }
+            else { glowRing.material.color.set(0xff2244); }
+        }
+
+        // Poll mood from /mood endpoint
+        async function pollMood() {
+            try {
+                const resp = await fetch("/mood");
+                if (resp.ok) {
+                    const data = await resp.json();
+                    if (data.mood) setMood(data.mood);
+                    if (data.speech && data.speech !== targetSpeech) setSpeech(data.speech);
+                    if (data.speaking !== undefined) setSpeaking(data.speaking);
+                }
+            } catch {}
+        }
+        setInterval(pollMood, 2000);
+        setMood("loving");
+
+        // ── STT (Speech-to-Text via Web Speech API) ──────
+        let micEnabled = false;
+        let recognition = null;
+
+        function initSTT() {
+            const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+            if (!SR) { console.warn("[Miru] Speech recognition not supported"); return; }
+            recognition = new SR();
+            recognition.continuous = true;
+            recognition.interimResults = false;
+            recognition.lang = "en-US";
+
+            recognition.onresult = (event) => {
+                const last = event.results[event.results.length - 1];
+                if (last.isFinal) {
+                    const transcript = last[0].transcript.trim();
+                    if (transcript) {
+                        sendUserMessage(transcript);
+                    }
+                }
+            };
+            recognition.onerror = (e) => {
+                if (e.error !== "no-speech" && e.error !== "aborted") {
+                    console.warn("[Miru] STT error:", e.error);
+                }
+            };
+            recognition.onend = () => {
+                if (micEnabled) recognition.start(); // Auto-restart
+            };
+        }
+        initSTT();
+
+        function toggleMic() {
+            micEnabled = !micEnabled;
+            btnMic.textContent = micEnabled ? "🎤" : "🔇";
+            btnMic.style.background = micEnabled ? "rgba(255,51,136,0.3)" : "rgba(255,255,255,0.05)";
+            if (micEnabled && recognition) recognition.start();
+            else if (recognition) recognition.stop();
+        }
+
+        btnMic.addEventListener("click", toggleMic);
+
+        // Speaker mute
+        let speakerMuted = false;
+        btnSpeaker.addEventListener("click", () => {
+            speakerMuted = !speakerMuted;
+            btnSpeaker.textContent = speakerMuted ? "🔇" : "🔊";
+            btnSpeaker.style.background = speakerMuted ? "rgba(255,51,136,0.3)" : "rgba(255,255,255,0.05)";
+            // Tell Python to mute/unmute
+            fetch("/mood").then(r => r.json()).then(data => {
+                data.muted = speakerMuted;
+            }).catch(() => {});
+        });
+
+        // Send user message to Python (via the mood_bridge poll — Python reads it)
+        function sendUserMessage(text) {
+            chatHistory.push({ role: "user", text });
+            if (chatHistory.length > CHAT_HISTORY_MAX) chatHistory = chatHistory.slice(-CHAT_HISTORY_MAX);
+            renderChatHistory();
+            // Write to a user_message.json that Python can poll
+            fetch("/send_message", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ message: text })
+            }).catch(() => {});
+        }
+
+        // ── Click interaction with cooldown ───────────────
+        let lastClickTime = 0;
+        const CLICK_COOLDOWN = 4000;
+
+        const clickPhrases = [
+            "Ehehe~ you touched me! Don't stop~",
+            "Mmm~ that feels nice, darling~",
+            "You're mine, you know that right?",
+            "I love it when you touch me~",
+            "Don't ever leave me, okay?",
+            "Your hands are so warm~",
+        ];
+
+        canvas.addEventListener("click", (e) => {
+            const now = Date.now();
+            if (now - lastClickTime < CLICK_COOLDOWN) return;
+            lastClickTime = now;
+
+            // VRM expression reaction
+            if (vrmLoaded && vrmModel && vrmModel.expressionManager) {
+                vrmModel.expressionManager.setValue("happy", 0.8);
+                setTimeout(() => vrmModel.expressionManager.setValue("happy", 0), 1500);
+            }
+
+            const phrase = clickPhrases[Math.floor(Math.random() * clickPhrases.length)];
+            setSpeech(phrase);
+            spawnHearts(5);
+        });
+
+        canvas.addEventListener("dblclick", () => {
+            if (vrmLoaded && vrmModel && vrmModel.expressionManager) {
+                vrmModel.expressionManager.setValue("angry", 0.5);
+                setTimeout(() => vrmModel.expressionManager.setValue("angry", 0), 800);
+            }
+            setSpeech("Mou~ what was that for?! You're so mean!");
+        });
+
+        // ── Mouse tracking ────────────────────────────────
+        let mouseX = 0, mouseY = 0, targetMouseX = 0, targetMouseY = 0;
+
+        function handleInteraction(x, y) {
+            targetMouseX = (x / window.innerWidth - 0.5) * 2;
+            targetMouseY = (y / window.innerHeight - 0.5) * 2;
+        }
+        document.addEventListener("mousemove", (e) => handleInteraction(e.clientX, e.clientY));
+        document.addEventListener("touchmove", (e) => handleInteraction(e.touches[0].clientX, e.touches[0].clientY), { passive: true });
+
+        // ── Animation loop ────────────────────────────────
+        const clock = new THREE.Clock();
+        let time = 0;
+
+        function updateVRM(delta) {
+            if (!vrmModel || !vrmModel.scene || !vrmModel.humanoid) return;
+
+            // Spring bones (hair, clothes physics)
+            if (vrmModel.springBoneManager) vrmModel.springBoneManager.update(delta);
+            if (vrmModel.expressionManager) vrmModel.expressionManager.update();
+
+            const h = vrmModel.humanoid;
+
+            // Breathing
+            const spine = h.getBoneNode("spine");
+            if (spine) {
+                spine.rotation.x = POSE.spine.x + Math.sin(time * 1.5) * 0.015;
+                spine.position.y = Math.sin(time * 1.5) * 0.003;
+            }
+
+            // Head: look at mouse + idle tilt
+            const head = h.getBoneNode("head");
+            if (head) {
+                head.rotation.x = THREE.MathUtils.lerp(head.rotation.x, POSE.head.x + Math.sin(time*0.4)*0.02 - targetMouseY*0.1, 0.06);
+                head.rotation.y = THREE.MathUtils.lerp(head.rotation.y, targetMouseX * 0.15, 0.06);
+                head.rotation.z = THREE.MathUtils.lerp(head.rotation.z, POSE.head.z + Math.sin(time*0.3)*0.015, 0.04);
+            }
+
+            // Eye tracking
+            const le = h.getBoneNode("leftEye"), re = h.getBoneNode("rightEye");
+            if (le && re) {
+                le.rotation.y = targetMouseX * 0.08; le.rotation.x = -targetMouseY * 0.06;
+                re.rotation.y = targetMouseX * 0.08; re.rotation.x = -targetMouseY * 0.06;
+            }
+
+            // Blinking
+            vrmBlinkTimer += delta;
+            if (!vrmBlinking && vrmBlinkTimer > 2.5 + Math.random() * 3) {
+                vrmBlinking = true; vrmBlinkProgress = 0; vrmBlinkTimer = 0;
+            }
+            if (vrmBlinking) {
+                vrmBlinkProgress += delta * 8;
+                const bv = vrmBlinkProgress < 1 ? vrmBlinkProgress : 2 - vrmBlinkProgress;
+                if (vrmModel.expressionManager) vrmModel.expressionManager.setValue("blink", Math.max(0, bv));
+                if (vrmBlinkProgress >= 2) {
+                    vrmBlinking = false;
+                    if (vrmModel.expressionManager) vrmModel.expressionManager.setValue("blink", 0);
+                }
+            }
+
+            // Arms: resting pose with gentle sway
+            const setRot = (name, base) => {
+                const bone = h.getBoneNode(name);
+                if (bone) {
+                    bone.rotation.z = (base.z || 0) + Math.sin(time * 0.6 + (base.offset || 0)) * 0.02;
+                    bone.rotation.x = base.x || 0;
+                }
+            };
+            setRot("leftUpperArm", { ...POSE.LUA, offset: 0 });
+            setRot("rightUpperArm", { ...POSE.RUA, offset: 0.5 });
+            setRot("leftLowerArm", { ...POSE.LLA, offset: 0 });
+            setRot("rightLowerArm", { ...POSE.RLA, offset: 0.5 });
+
+            // Body sway
+            vrmModel.scene.rotation.y = Math.PI + Math.sin(time * 0.3) * 0.02 + targetMouseX * 0.08;
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const delta = clock.getDelta();
+            time += delta;
+            mouseX = THREE.MathUtils.lerp(mouseX, targetMouseX, 0.08);
+            mouseY = THREE.MathUtils.lerp(mouseY, targetMouseY, 0.08);
+
+            if (vrmLoaded) updateVRM(delta);
+
+            // Glow pulse
+            glowRing.material.opacity = 0.06 + Math.sin(time*2)*0.03 + Math.sin(time*4.3)*0.015;
+            glowRing.scale.setScalar(1 + Math.sin(time*1.2)*0.03);
+
+            // Heart particles float up
+            const hArr = hGeom.attributes.position.array;
+            for (let i = 0; i < HEART_COUNT; i++) {
+                hArr[i*3] += Math.sin(time*0.5+i)*0.0004;
+                hArr[i*3+1] += hVel[i*3+1];
+                if (hArr[i*3+1] > 2.0) {
+                    hArr[i*3+1] = -0.3;
+                    hArr[i*3] = (Math.random()-0.5)*4;
+                    hArr[i*3+2] = (Math.random()-0.5)*3 - 0.3;
+                }
+            }
+            hGeom.attributes.position.needsUpdate = true;
+
+            // Camera gentle sway
+            camera.position.x = Math.sin(time*0.1)*0.15*(1-Math.abs(mouseX)*0.3) + mouseX*0.08;
+            camera.position.y = 1.0 - mouseY*0.04;
+            camera.lookAt(0, 0.7, 0);
+
+            renderer.render(scene, camera);
+        }
+        animate();
+
+        function onResize() {
+            camera.aspect = container.clientWidth / container.clientHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(container.clientWidth, container.clientHeight);
+        }
+        window.addEventListener("resize", onResize);
+        onResize();
+
+        window.__miru = { setMood, setSpeech, setSpeaking };
+    </script>
+</body>
+</html>
